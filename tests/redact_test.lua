@@ -93,7 +93,7 @@ prova.test("leaves ordinary build output alone", function(t)
   -- Over-redaction is a real cost here: this text is the only diagnostic a failed run leaves behind.
   local lines = {
     "##[group]Run docker/build-push-action@v5",
-    "Author: Maksym Mukhanov <e2e@ybor.ai>",
+    "Author: Archetype E2E <e2e@ybor.ai>",
     "Successfully tagged ybor.jfrog.io/acme/svc:1.0.0",
     "digest: sha256:9b2c8f1e0d7a6b5c4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d",
     "authenticated successfully as ci-bot",
