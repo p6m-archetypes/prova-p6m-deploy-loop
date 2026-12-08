@@ -135,6 +135,9 @@ end
 local function trim(s) return (s or ""):gsub("^%s+", ""):gsub("%s+$", "") end
 local function sh(cmd, opts) return shell.run(cmd, opts) end
 local function sh_out(cmd) return trim(sh(cmd, { check = true }).stdout) end
+-- Prova's JSON decoder: `json.decode` today; `prova.parse.json` was its older spelling and is gone from
+-- current Prova, where calling it made every gh read look unparseable.
+local json_decode = (json and json.decode) or (prova.parse and prova.parse.json)
 
 ------------------------------------------------------------------------------------------
 -- Redaction
@@ -324,7 +327,7 @@ end
 local function argo_app(name)
   local r = sh("argocd app get " .. name .. " --grpc-web -o json")
   if not r:ok() then return nil end
-  local ok, app = pcall(prova.parse.json, r.stdout)
+  local ok, app = pcall(json_decode, r.stdout)
   if not ok or type(app) ~= "table" or not app.metadata then return nil end
   return app
 end
@@ -350,7 +353,7 @@ local function deployment_reason(app, project)
   local r = sh("argocd app get-resource " .. app .. " --grpc-web" ..
     " --group apps --kind Deployment --resource-name " .. project .. " -o json")
   if not r:ok() then return "SKIP" end
-  local ok, dep = pcall(prova.parse.json, r.stdout)
+  local ok, dep = pcall(json_decode, r.stdout)
   if not ok or type(dep) ~= "table" or type(dep.status) ~= "table" then return "SKIP" end
   local desired = (dep.spec or {}).replicas or 1
   local ready = dep.status.readyReplicas or 0
@@ -455,7 +458,7 @@ local function build_run_state(repo, run_id)
     return nil, string.format("gh run view exited 0 with no JSON (%d bytes: %s)",
       #r.stdout, excerpt(r.stdout, 80))
   end
-  local ok, data = pcall(prova.parse.json, body)
+  local ok, data = pcall(json_decode, body)
   if not ok or type(data) ~= "table" then
     return nil, "gh run view returned unparseable JSON: " .. excerpt(body, 80)
   end
@@ -476,7 +479,7 @@ end
 -- to a bare status if the jobs aren't readable yet.
 local function build_brief(repo, run_id)
   local r = sh("gh run view " .. run_id .. " --repo " .. repo .. " --json status,jobs")
-  local ok, data = pcall(prova.parse.json, r.stdout)
+  local ok, data = pcall(json_decode, r.stdout)
   if not ok or type(data) ~= "table" then return "status unknown" end
   local status = "status=" .. (data.status or "?")
   -- Report the first in-progress step of the first in-progress job (the CI runs jobs serially here).
