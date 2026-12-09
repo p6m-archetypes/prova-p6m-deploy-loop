@@ -25,6 +25,9 @@ local CASES = {
   { "an Authorization header (whole value, not just the scheme)",
     "> Authorization: Bearer AbCdEf0123456789ZyXwVu",
     "AbCdEf0123456789ZyXwVu", "Authorization" },
+  { "a bare bearer token, with no header",
+    "curl sent Bearer AbCdEf0123456789ZyXwVu to the feed",
+    "AbCdEf0123456789ZyXwVu", "curl sent Bearer" },
   { "a basic-auth header",
     "> authorization: Basic eDphY2Nlc3MtdG9rZW46c2VjcmV0",
     "eDphY2Nlc3MtdG9rZW46c2VjcmV0", "authorization" },
@@ -99,6 +102,8 @@ prova.test("leaves ordinary build output alone", function(t)
     "authenticated successfully as ci-bot",
     "Cloning into 'https://github.com/p6m-archetypes/prova-p6m-deploy-loop'...",
     "##[error]Process completed with exit code 1.",
+    "Running basic checks on the image",
+    "The registry accepts Bearer tokens only",
   }
   for _, line in ipairs(lines) do
     t:expect(deploy.redact(line), "untouched: " .. line):equals(line)

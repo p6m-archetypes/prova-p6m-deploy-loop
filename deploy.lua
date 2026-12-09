@@ -138,6 +138,7 @@ local function sh_out(cmd) return trim(sh(cmd, { check = true }).stdout) end
 -- Prova's JSON decoder: `json.decode` today; `prova.parse.json` was its older spelling and is gone from
 -- current Prova, where calling it made every gh read look unparseable.
 local json_decode = (json and json.decode) or (prova.parse and prova.parse.json)
+assert(json_decode, "deploy-loop: this Prova has no JSON decoder (json.decode or prova.parse.json)")
 
 ------------------------------------------------------------------------------------------
 -- Redaction
@@ -232,8 +233,10 @@ end
 -- rules run before the token shapes so they swallow a whole header value rather than one word of it.
 local SECRET_PATTERNS = {
   { "([Aa]uthorization%s*:%s*)[^\r\n]+", "%1***" },      -- header, incl. the scheme + token
-  { "([Bb]earer%s+)[%w%-%._~%+/=]+", "%1***" },
-  { "([Bb]asic%s+)[%w%+/=]+", "%1***" },
+  -- A bare scheme with no header is masked only when a token-length value (16+) follows, so prose such
+  -- as "Running basic checks" stays readable.
+  { "([Bb]earer%s+)([%w%-%._~%+/=]+)", function(scheme, tok) if #tok >= 16 then return scheme .. "***" end end },
+  { "([Bb]asic%s+)([%w%+/=]+)", function(scheme, tok) if #tok >= 16 then return scheme .. "***" end end },
   { "(%a[%w%+%-%.]*://)[^/@%s]+@", "%1***:***@" },       -- URL userinfo (x-access-token:ghs_..@)
   { "%f[%w]gh[pousr]_[%w]+", "***" },                    -- GitHub PAT / OAuth / user / server / refresh
   { "%f[%w]github_pat_[%w_]+", "***" },
@@ -414,11 +417,17 @@ end
 -- is NOT universal: an older gh rejects the whole query with `Unknown JSON field: "attempt"` and exits
 -- 1. Asking for it unconditionally is what made a SUCCESSFUL Build time out - the state read failed on
 -- every poll, so the wait ran to `timeouts.build` and reported a timeout on a run that had passed. So
--- the optional fields are dropped for the rest of the process the first time gh refuses them.
--- The base pair is what the stage actually needs to decide anything; `updatedAt`/`attempt` only sharpen
--- the re-run bookkeeping, and the code degrades cleanly without them.
+-- the first time gh refuses a field set, the stage steps down a ladder and stays there for the rest of
+-- the process: all four fields, then without `attempt` (keeping `updatedAt`, which every gh with --json
+-- has), then the bare pair. The base pair is what the stage needs to decide anything. `updatedAt` is what
+-- tells a re-run's fresh attempt from the finished one it replaced, so it is kept as long as gh allows.
 local BUILD_FIELDS_BASE = "status,conclusion"
-local build_fields = BUILD_FIELDS_BASE .. ",updatedAt,attempt"
+local BUILD_FIELDS_LADDER = {
+  BUILD_FIELDS_BASE .. ",updatedAt,attempt",
+  BUILD_FIELDS_BASE .. ",updatedAt",
+  BUILD_FIELDS_BASE,
+}
+local build_fields = BUILD_FIELDS_LADDER[1]
 
 -- A short, redacted, single-line excerpt of command output, for a diagnostic that names what actually
 -- came back instead of leaving the next reader to guess.
@@ -442,9 +451,17 @@ local function build_run_state(repo, run_id)
     return sh("gh run view " .. run_id .. " --repo " .. repo .. " --json " .. fields)
   end
   local r = view(build_fields)
-  if not r:ok() and build_fields ~= BUILD_FIELDS_BASE then
-    local base = view(BUILD_FIELDS_BASE)
-    if base:ok() then build_fields = BUILD_FIELDS_BASE; r = base end
+  if not r:ok() then
+    -- Step down from the current rung only; a rung gh already refused isn't asked again.
+    local below = false
+    for _, fields in ipairs(BUILD_FIELDS_LADDER) do
+      if below then
+        local alt = view(fields)
+        if alt:ok() then build_fields = fields; r = alt; break end
+      elseif fields == build_fields then
+        below = true
+      end
+    end
   end
   if not r:ok() then
     local why = trim(r.stderr) ~= "" and r.stderr or r.stdout

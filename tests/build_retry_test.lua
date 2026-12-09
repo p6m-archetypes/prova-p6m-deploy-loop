@@ -28,9 +28,12 @@ local LEAKY_LOG = table.concat({
 --     attempt" and exits 1. Asking for that field unconditionally made a SUCCESSFUL Build time out.
 --   opts.unreadable - the state read fails outright (a token that cannot see the repo).
 --   opts.rerun_fails - GitHub refuses the re-run (e.g. a startup_failure run).
+--   opts.stale_after_rerun - the first N state reads after a re-run still show the previous, finished
+--     attempt, as GitHub does for a moment after `gh run rerun` returns.
 local function fake_gh(opts)
   local conclusions = opts.conclusions or {}
   local calls, attempt, clock, real = { reruns = 0, failures_logged = 0, state_reads = 0 }, 1, 100, shell.run
+  local stale = 0   -- reads left that still show the attempt before the latest re-run
   local function res(code, stdout, stderr)
     return {
       code = code, stdout = stdout or "", stderr = stderr or "",
@@ -55,12 +58,14 @@ local function fake_gh(opts)
         return res(1, "", 'Unknown JSON field: "attempt"\nAvailable fields:\n  conclusion\n  status')
       end
       -- Emit only the fields actually requested, as gh does.
-      local fields = { string.format('"conclusion":%q', conclusions[attempt] or "failure"),
+      local shown_attempt, shown_clock = attempt, clock
+      if stale > 0 then stale = stale - 1; shown_attempt, shown_clock = attempt - 1, clock - 1 end
+      local fields = { string.format('"conclusion":%q', conclusions[shown_attempt] or "failure"),
         '"status":"completed"' }
       if cmd:find("updatedAt", 1, true) then
-        fields[#fields + 1] = string.format('"updatedAt":"2026-07-27T10:%02d:00Z"', clock)
+        fields[#fields + 1] = string.format('"updatedAt":"2026-07-27T10:%02d:00Z"', shown_clock)
       end
-      if asks_attempt then fields[#fields + 1] = string.format('"attempt":%d', attempt) end
+      if asks_attempt then fields[#fields + 1] = string.format('"attempt":%d', shown_attempt) end
       return res(0, "{" .. table.concat(fields, ",") .. "}")
     end
     if cmd:find("--log-failed", 1, true) then
@@ -72,6 +77,7 @@ local function fake_gh(opts)
       if opts.rerun_fails then return res(1, "", "cannot rerun a run with a startup failure") end
       attempt = attempt + 1
       clock = clock + 1   -- a re-run bumps the run's updatedAt, as GitHub does
+      stale = opts.stale_after_rerun or 0
       return res(0)
     end
     return res(0)
@@ -111,9 +117,10 @@ end)
 
 prova.test("re-runs still work on a gh with no `attempt` field", function(t)
   -- With `attempt` unavailable the finished-attempt check falls back to updatedAt, so a re-run is still
-  -- told apart from the failure already seen - it must neither hang nor double-count.
-  local ok, err, calls = build(t,
-    { conclusions = { "failure", "success" }, retries = 3, no_attempt_field = true })
+  -- told apart from the failure already seen - it must neither hang nor double-count. The first read
+  -- after the re-run still shows the failed attempt, so only updatedAt tells the two apart.
+  local ok, err, calls = build(t, { conclusions = { "failure", "success" }, retries = 3,
+    no_attempt_field = true, stale_after_rerun = 1 })
   t:expect(ok, "stage passed on attempt 2: " .. err):is_true()
   t:expect(calls.reruns, "exactly one re-run"):equals(1)
 end)
