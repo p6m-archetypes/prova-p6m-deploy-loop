@@ -58,7 +58,7 @@ deploy.flow(deploy.from_env{
 | `setup` | `gh` + `argocd` are authenticated |
 | `render` | `archetect` renders; the generated CI is the full loop (not the stub) |
 | `push` | the repo is created and pushed |
-| `build` | the Build workflow is kicked off and succeeds |
+| `build` | the Build workflow is kicked off and succeeds (a failed run is re-run in place, up to `build_retries` = **3** times) |
 | `release` | a git tag + release exist; **captures the image digest** |
 | `platform` | the `.platform` manifest was updated with that digest |
 | `argo_appears` | the ArgoCD app appears (default **5 min**) |
@@ -66,6 +66,47 @@ deploy.flow(deploy.from_env{
 | `deployment_healthy` | the live Deployment reports Available=True, readyReplicas >= desired (default **3 min**) |
 | `digest_deployed` | the deployed pods run the built digest |
 | `pods_stable` | the workload stays Healthy through a window (default **30 s**) |
+
+A Build that succeeds on the first attempt just continues. A failed one is **re-run in place**
+(`gh run rerun` - a new attempt on the same run) before the step gives up, because a fresh repo's first
+build fails on infrastructure flake (runner, registry, dependency mirror) often enough that one failure
+isn't yet a verdict on the archetype. Every failure is
+logged in full - run URL, failed jobs/steps, log tail - so a run that only passed on a retry says so.
+Total attempts are `1 + build_retries` (default `1 + 3`), each with the full `timeouts.build` budget;
+if you expect to use them all, raise `flow_timeout` to match (4 x 1800 s exceeds the default `5400s`).
+Set `build_retries = 0` for fail-on-first-failure.
+
+The step only needs `gh run view --json status,conclusion` to decide anything; `updatedAt` and `attempt`
+sharpen the re-run bookkeeping and are dropped automatically on a `gh` that doesn't expose them. If the
+run cannot be read at all, the step fails immediately with `gh`'s own message rather than polling to a
+timeout on a Build that may well have succeeded.
+
+### Credentials never reach the console
+
+When a Build fails, the step tails the failed steps' log so the run is diagnosable inline - teardown
+wipes the repo moments later. GitHub Actions masks *registered* secrets as `***`, but that only matches
+a secret's exact value, so a workflow log still carries credentials in the clear:
+
+- tokens minted during the run - `GITHUB_TOKEN`, an OIDC exchange, a JFrog access token,
+- a secret transformed before it was printed - base64'd into a docker/npm config, URL-encoded, or
+  embedded in a clone/registry URL as `user:token@host`,
+- a tool echoing its own auth - `set -x` traces, `curl -v` headers, config dumps.
+
+Every external output this plugin echoes therefore goes through `deploy.redact` first, which masks by
+registered value, by credential shape (GitHub/JFrog/AWS/npm/Slack tokens, JWTs, PEM blocks,
+`Authorization` headers, URL userinfo), and by key name (`*_TOKEN=`, `"auth":`, `--password`, …).
+Ordinary build output is left intact - the log is the only diagnostic a failed run leaves behind, so
+over-redaction is treated as a real cost.
+
+Call it on anything your own steps log:
+
+```lua
+local out = shell.run("some-tool --verbose")
+t:log(deploy.redact(out.stdout))
+deploy.register_secret(my_token)   -- also mask this exact value from here on
+```
+
+Redaction is for output only - nothing parsed for control flow passes through it.
 
 Teardown runs at the end - whether the flow passed, failed, or skipped - unless `keep_resources`
 is set: it removes `kubernetes/<project>/` from the `.platform` repo (rebase-and-retry push to the
@@ -156,6 +197,7 @@ for every knob. `deploy.from_env(overrides)` builds one from environment variabl
 | `PREFIX_KEY` | `prefix_key` | `prefix_name` |
 | `KEEP_RESOURCES` | `keep_resources` | `false` |
 | `TEARDOWN_PUSH_RETRIES` | `teardown_retries` | `3` |
+| `BUILD_RETRIES` | `build_retries` | `3` |
 | `E2E_FLOW_TIMEOUT` | `flow_timeout` | `5400s` |
 | `CI_TIMEOUT` | `timeouts.build` | `1800` |
 | `PLATFORM_TIMEOUT` | `timeouts.platform` | `600` |

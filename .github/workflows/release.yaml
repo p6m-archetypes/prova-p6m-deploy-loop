@@ -1,0 +1,32 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: "Type of release to create"
+        required: true
+        default: "minor_release"
+        type: choice
+        options:
+          - "minor_release"
+          - "major_branch"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Tags the next version (per .version-line) and moves the floating v1 tag, so consumers pin
+      # `p6m-archetypes/prova-p6m-deploy-loop@v1` instead of a branch. Same reusable action
+      # prova-p6m-standards releases with.
+      - name: Create Release
+        uses: archetect-actions/repository-release@v1
+        with:
+          release_type: ${{ github.event.inputs.release_type }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
