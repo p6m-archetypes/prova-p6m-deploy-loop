@@ -86,7 +86,17 @@ local function fake_gh(opts)
 end
 
 -- Drive stages.build against the fake; returns pcall's (ok, err) + the recorded calls.
+-- A fresh copy of the module for each stage run. `build_run_state` keeps the field set gh last
+-- accepted for the rest of the process (deploy.lua's `build_fields` ladder), so without a reload a test
+-- that steps it down would change what every later test reads, and a read-count bound would hold or
+-- fail depending on test order.
+local function fresh_deploy()
+  package.loaded["deploy"] = nil
+  return require("deploy")
+end
+
 local function build(t, opts)
+  local deploy = fresh_deploy()
   local calls, restore = fake_gh(opts)
   local run = {
     cfg = deploy.resolve{ build_retries = opts.retries,
@@ -161,10 +171,11 @@ prova.test("an unreadable run fails immediately rather than timing out", functio
   t:expect(err, "the error says the run could not be read"):contains("cannot read Build run")
   t:expect(err, "and carries gh's reason"):contains("could not find any workflow run")
   t:expect(err, "it is not reported as a timeout"):never():contains("timed out")
-  -- Read count is a range, not a constant: the up-front check probes up to 3 times (a transient blip
-  -- must not fail the stage), each of which may also retry with the reduced field list. What matters is
-  -- that it gave up in a handful of calls instead of polling for timeouts.build.
-  t:expect(calls.state_reads <= 6, "gave up in <= 6 gh calls, not " .. calls.state_reads):is_true()
+  -- The up-front check probes up to 3 times (a transient blip must not fail the stage). Each probe of
+  -- an unreadable run reads 3 times: the full field set, then each rung below it on the ladder, all
+  -- refused. So 3 probes make 9 reads, from a fresh module (`build` reloads it). What matters is that
+  -- it gave up in a handful of calls instead of polling for timeouts.build.
+  t:expect(calls.state_reads <= 9, "gave up in <= 9 gh calls, not " .. calls.state_reads):is_true()
 end)
 
 prova.test("build re-runs a failed workflow and passes on the retry", function(t)
